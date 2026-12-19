@@ -1,0 +1,133 @@
+---
+title: "mapping poverty with LISA"
+author: "azis"
+date: "2026-12-16"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(readxl)
+library(tidyverse)
+library(ggplot2)
+library(sp)
+library(sf)
+library(spgwr)
+library(spdep)
+library(spData)
+library(GWmodel)
+#library(tmap)
+```
+
+```{r}
+dftipi <- read_excel("D:/personal/akhor umur/statspatial.com/posts/Mapping crime hotspots in Indonesia using R/tindakpidana2025.xlsx")
+dftipi
+str(dftipi)
+```
+
+
+```{r}
+# Load required packages
+library(sf)
+library(spdep)
+library(dplyr)
+library(ggplot2)
+
+# 1. Membaca data batas administrasi Kabupaten/Kota (Shapefile/GeoJSON)
+# Pastikan file .shp memiliki kolom kode wilayah (misal: KODE_KAB) dan Persentase Kemiskinan (P0)
+indo_map <- st_read("D:/personal/akhor umur/statspatial.com/posts/Mapping crime hotspots in Indonesia using R/shp_prov38_geojson/shp_prov38_geojson.shp")
+
+# Pastikan sistem koordinat (CRS) valid
+indo_map <- st_transform(indo_map, crs = 4326)
+# 2. Cetak semua baris dan semua kolom (termasuk kolom geometry)
+print(as.data.frame(indo_map), row.names = FALSE)
+```
+ 
+
+```{r}
+#ubah kolom kdkab pada df1 menjadi char
+#df1$kdkab<-as.character(df1$kdkab)
+
+# gabungkan indo_map+dftipi
+indo_map1 <- indo_map %>% 
+  left_join(dftipi, by = "id")
+  #right_join(dftipi, by = c("KDPKAB"="kdkab"))
+indo_map1
+```
+ 
+ 
+```{r}
+sf_use_s2(FALSE)
+```
+ 
+ 
+```{r}
+# Membuat daftar tetangga (Queen Contiguity)
+nb_queen <- poly2nb(indo_map1, queen = TRUE)
+
+# Konversi ke matriks pembobot terstandarisasi baris (Row-standardized)
+lw_queen <- nb2listw(nb_queen, style = "W", zero.policy = TRUE)
+```
+
+```{r}
+# Menghitung Global Moran's I
+moran_global <- moran.test(indo_map1$numbers_of_crime, listw = lw_queen, zero.policy = TRUE)
+print(moran_global)
+
+```
+
+```{r}
+# Menghitung Local Moran's I
+local_moran <- localmoran(indo_map1$numbers_of_crime, listw = lw_queen, zero.policy = TRUE)
+
+# Ekstrak nilai skor-Z dan p-value
+indo_map1$lm_I <- local_moran[, "Ii"]
+indo_map1$p_val <- local_moran[, "Pr(z != E(Ii))"]
+
+# Standarisasi variabel kemiskinan dan spatial lag-nya
+z_crime <- scale(indo_map1$numbers_of_crime )[, 1]
+lag_crime <- lag.listw(lw_queen, z_crime, zero.policy = TRUE)
+
+# Classify LISA clusters at the 5% significance level (alpha = 0.05)
+indo_map1 <- indo_map1 %>%
+  mutate(
+    lisa_cluster = case_when(
+      is.na(p_val) ~ "NA",
+      p_val > 0.05 ~ "Not Significant",
+      z_crime > 0 & lag_crime > 0 ~ "High-High (Hotspot)",
+      z_crime < 0 & lag_crime < 0 ~ "Low-Low (Coldspot)",
+      z_crime > 0 & lag_crime < 0 ~ "High-Low (Outlier)",
+      z_crime < 0 & lag_crime > 0 ~ "Low-High (Outlier)"
+    )
+  )
+
+# Visualisasi Peta Klaster LISA
+ggplot(indo_map1) +
+  geom_sf(aes(fill = lisa_cluster), color = "white", size = 0.2) +
+  scale_fill_manual(
+    values = c(
+      "High-High (Hotspot)" = "#d7191c",
+      "Low-Low (Coldspot)" = "#2c7bb6",
+      "High-Low (Outlier)" = "#fdae61",
+      "Low-High (Outlier)" = "#abd9e9",
+      "Not Significant" = "#e0e0e0"
+    ),
+    name = "LISA Cluster (p < 0.05)"
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Crime Hotspot Analysis (LISA Cluster Map)",
+    subtitle = "Spatial Clustering of Crime Rate at Province Level",
+    caption = "Source: BPS Data | Processed via R (spdep & ggplot2)"
+  )
+
+```
+
+
+
+
+ 
+ 
